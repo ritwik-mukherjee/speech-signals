@@ -45,7 +45,7 @@ than producing garbage.
 Requires Python ≥ 3.10 and `ffmpeg` on PATH.
 
 ```bash
-git clone https://github.com/<you>/speech-signals ~/.claude/skills/speech-signals
+git clone https://github.com/ritwik-mukherjee/AUDIO-CONNECTOR-FOR-CLAUDE ~/.claude/skills/speech-signals
 pip install -r ~/.claude/skills/speech-signals/requirements.txt
 ```
 
