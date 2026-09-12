@@ -74,6 +74,9 @@ REFINE_MIN_WORD_SEC = 0.03        # never shrink a word below this
 # --- sentences (§4.4) -------------------------------------------------------
 SENTENCE_TERMINAL = re.compile(r"[.!?…]+[\"'”’)\]]*$")
 SENTENCE_FALLBACK_GAP = 0.80
+SENTENCE_MAX_SEC = 15.0           # a punctuated "sentence" longer than this is a
+                                  # dropped-punctuation run; split it on its pauses
+SENTENCE_RUN_GAP = 0.50           # …and if still too long, on mid-natural pauses
 
 # --- fillers (§4.2) ---------------------------------------------------------
 DISFLUENCY_TOKENS = ["um", "uh", "er", "ah", "hmm", "mm"]
@@ -176,36 +179,67 @@ def refine_word_boundaries(y: np.ndarray, words: list[Word]) -> list[Word]:
 # sentence segmentation (§4.4)
 # =============================================================================
 
+def _split_on_gaps(buf: list[Word], gap: float) -> list[list[Word]]:
+    out, cur = [], []
+    for i, w in enumerate(buf):
+        cur.append(w)
+        nxt = buf[i + 1] if i + 1 < len(buf) else None
+        if nxt is not None and (nxt.start - w.end) > gap:
+            out.append(cur)
+            cur = []
+    if cur:
+        out.append(cur)
+    return out
+
+
+def _split_long_run(g: list[Word]) -> list[list[Word]]:
+    """Split a dropped-punctuation run on its pauses: > 0.8 s first, and any
+    piece still over SENTENCE_MAX_SEC on >= 0.5 s pauses."""
+    out = []
+    for piece in _split_on_gaps(g, SENTENCE_FALLBACK_GAP):
+        if (piece[-1].end - piece[0].start) > SENTENCE_MAX_SEC:
+            out.extend(_split_on_gaps(piece, SENTENCE_RUN_GAP - 1e-9))
+        else:
+            out.append(piece)
+    return out
+
+
 def segment_sentences(words: list[Word]) -> list[Sentence]:
     """Split on ASR terminal punctuation; fall back to gaps > 0.8 s if the
-    transcript carries no terminal punctuation at all."""
+    transcript carries no terminal punctuation at all.
+
+    Whisper also drops punctuation for *stretches* of an otherwise punctuated
+    transcript, producing a 20–30 s "sentence". Any punctuated sentence longer
+    than SENTENCE_MAX_SEC is treated as such a run and split on its pauses."""
     if not words:
         return []
 
     has_punct = any(SENTENCE_TERMINAL.search(w.w) for w in words)
-    sentences: list[Sentence] = []
+    groups: list[list[Word]] = []
     buf: list[Word] = []
-
-    def flush():
-        if buf:
-            sentences.append(Sentence(
-                text=" ".join(w.w for w in buf),
-                start=r3(buf[0].start),
-                end=r3(buf[-1].end),
-            ))
-            buf.clear()
-
     for i, w in enumerate(words):
         buf.append(w)
         if has_punct:
             if SENTENCE_TERMINAL.search(w.w):
-                flush()
+                groups.append(buf)
+                buf = []
         else:
             nxt = words[i + 1] if i + 1 < len(words) else None
             if nxt is not None and (nxt.start - w.end) > SENTENCE_FALLBACK_GAP:
-                flush()
-    flush()
-    return sentences
+                groups.append(buf)
+                buf = []
+    if buf:
+        groups.append(buf)
+
+    final: list[list[Word]] = []
+    for g in groups:
+        if has_punct and (g[-1].end - g[0].start) > SENTENCE_MAX_SEC:
+            final.extend(_split_long_run(g))
+        else:
+            final.append(g)
+
+    return [Sentence(text=" ".join(w.w for w in g), start=r3(g[0].start), end=r3(g[-1].end))
+            for g in final]
 
 
 # =============================================================================

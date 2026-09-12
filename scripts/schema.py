@@ -17,7 +17,7 @@ SCHEMA_VERSION = "1.1"
 
 # Bump whenever any computation changes in a way that alters output numbers.
 # It is folded into the cache key so stale JSON is never served.
-PIPELINE_VERSION = "1.2.0"
+PIPELINE_VERSION = "1.2.1"
 
 
 @dataclass

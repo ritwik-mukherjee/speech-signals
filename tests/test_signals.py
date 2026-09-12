@@ -365,3 +365,37 @@ def test_restart_ignores_articles_across_sentence_boundary():
     # "…what the agent offered | the only signal" — no punctuation, pause before 2nd "the"
     w = _wt([("what", 0), ("the", 0.05), ("agent", 0.05), ("offered", 0.05), ("the", 0.4), ("only", 0.05)])
     assert S.compute_restarts(w, 60.0, []).total == 0
+
+
+def test_long_unpunctuated_run_is_split_on_pauses():
+    # Whisper sometimes drops punctuation for a stretch: "a." then a 20 s run
+    # with real pauses inside it, then "z."
+    words = [Word("a.", 0.0, 0.5)]
+    t = 1.0
+    for i in range(40):                       # 40 words over ~20 s, pause > 0.8 s every 10 words
+        words.append(Word(f"w{i}", round(t, 3), round(t + 0.3, 3)))
+        t += 0.3 + (1.0 if (i + 1) % 10 == 0 else 0.15)
+    words.append(Word("z.", round(t, 3), round(t + 0.5, 3)))
+    s = S.segment_sentences(words)
+    texts = [x.text for x in s]
+    assert texts[0] == "a." and texts[-1] == "z."
+    assert len(s) == 2 + 4                    # the run split into 4 phrases at the 3 long gaps
+    assert all((x.end - x.start) < S.SENTENCE_MAX_SEC for x in s)
+
+
+def test_normal_sentence_with_one_long_pause_is_not_split():
+    # a 6 s sentence with a 1 s dramatic pause inside stays one sentence
+    words = [Word("The", 0.0, 0.3), Word("answer", 0.4, 0.8), Word("is", 2.0, 2.2), Word("yes.", 2.3, 2.7)]
+    assert [x.text for x in S.segment_sentences(words)] == ["The answer is yes."]
+
+
+def test_long_run_without_big_pauses_splits_on_natural_ones():
+    # 25 s run, no gap > 0.8 s, but 0.6 s gaps every 8 words
+    words = [Word("a.", 0.0, 0.5)]
+    t = 1.0
+    for i in range(50):
+        words.append(Word(f"w{i}", round(t, 3), round(t + 0.3, 3)))
+        t += 0.3 + (0.6 if (i + 1) % 8 == 0 else 0.15)
+    s = S.segment_sentences(words)
+    assert len(s) > 3
+    assert all((x.end - x.start) < S.SENTENCE_MAX_SEC for x in s)

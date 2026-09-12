@@ -177,9 +177,8 @@ def build(d: dict, trend: Optional[dict]) -> str:
         peaks = sorted(pace["rolling_wpm"], key=lambda r: -r["wpm"])[:MAX_PEAKS]
         P("Fastest 15 s windows:")
         for r in sorted(peaks, key=lambda r: r["t"]):
-            s = sentence_at(sents, r["t"])
-            q = f' — "{s["text"][:90]}"' if s else ""
-            P(f"- {mmss(r['t'])}: {r['wpm']} wpm{q}")
+            q = words_around(words, r["t"], 0, 9)
+            P(f"- {mmss(r['t'])}: {r['wpm']} wpm — \"{q}…\"")
     if pauses["dead_air_events"]:
         P("Dead air (>2 s):")
         for e in pauses["dead_air_events"]:
