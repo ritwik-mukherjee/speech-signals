@@ -113,7 +113,7 @@ def compare(run: dict, last: int = 5) -> dict[str, Any]:
     }
     if prev:
         out["previous"] = {"label": prev["label"], "recorded_at": prev["recorded_at"],
-                           "metrics": prev["metrics"]}
+                           "duration_sec": prev["duration_sec"], "metrics": prev["metrics"]}
         for k, (_, better) in TRACKED.items():
             a, b = prev["metrics"].get(k), current.get(k)
             if a is None or b is None:

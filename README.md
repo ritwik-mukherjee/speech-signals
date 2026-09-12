@@ -35,6 +35,7 @@ Fix 1 — the calendar logic gets rushed
 | Pitch | median f0 and range in **semitones** (comparable across voices) |
 | Energy | dynamic range, loudest/quietest passage, **trailing-off** at sentence ends |
 | History | every run recorded; `history.py compare` gives deltas vs your last five |
+| Report | `report.py` — a paste-anywhere markdown digest for people without Claude Code |
 
 Anything that can't be measured is `null` with a warning saying why. Multiple
 speakers, silence, music and non-English audio are detected and flagged rather
@@ -60,7 +61,24 @@ Everything runs locally. On CPU, large-v3 takes roughly **2.5–3× the length
 of the recording**; on a CUDA GPU it's a few seconds. For long recordings
 Claude will offer `--model medium` or `--model small`.
 
-## Use it without Claude
+## Without Claude Code (works with free Claude, ChatGPT, anything)
+
+The measuring half needs no Claude account at all. Run the extractor, turn the
+result into a compact report, and paste that into whatever chat model you use:
+
+```bash
+python scripts/extract.py talk.mp4 --out talk.signals.json
+python scripts/report.py talk.signals.json --out talk.report.md
+```
+
+`talk.report.md` is ~1,300 words: the coaching rules, the warnings, the
+headline numbers, every filler/restart/dead-air with its timestamp and the
+words around it, the timestamped transcript, and the interpretation bands.
+Paste it in and the model coaches from measurements instead of guessing. You
+lose the Claude Code integration (it can't scrub the full word list), but the
+evidence is the same.
+
+## Use it as a plain CLI
 
 ```bash
 python scripts/extract.py talk.mp4 --out talk.signals.json
