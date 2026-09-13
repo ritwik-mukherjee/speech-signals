@@ -53,7 +53,7 @@ Multiple speakers, silence, music, and non-English audio are detected and flagge
 Requires **Python ≥ 3.10** and `ffmpeg` on PATH.
 
 ```bash
-git clone https://github.com/ritwik-mukherjee/AUDIO-CONNECTOR-FOR-CLAUDE ~/.claude/skills/speech-signals
+git clone https://github.com/ritwik-mukherjee/speech-signals ~/.claude/skills/speech-signals
 pip install -r ~/.claude/skills/speech-signals/requirements.txt
 ```
 
