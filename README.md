@@ -1,84 +1,112 @@
+[speech-signals-README.md](https://github.com/user-attachments/files/32161267/speech-signals-README.md)
 # speech-signals
 
-**Give Claude an ear.** A [Claude Code](https://claude.com/claude-code) skill
-that measures how you *sounded* — verbatim transcript, fillers, restarts,
-pace, pauses, pitch range, energy, trailing-off — so Claude can coach your
-delivery from evidence instead of making it up.
+**Give Claude an ear.** A [Claude Code](https://claude.com/claude-code) skill that measures how you *sounded* — transcript, fillers, restarts, pace, pauses, pitch, energy, and trailing-off — so Claude can coach your delivery from evidence instead of making it up.
 
-Claude has no audio modality. Ask it "how did I sound?" with a recording today
-and it will confidently invent an answer. This skill closes that gap: every
-number comes from a computation on the waveform, every claim in the feedback
-cites a timestamp, and nothing leaves your machine.
+Claude has no audio modality. Ask it "how did I sound?" with a recording and it can confidently invent an answer.
 
-```
-> here's my BGCC practice answer, how was the delivery?   [recording.m4a]
+**speech-signals closes that gap.**
 
-Since last time (BGCC round 1): restarts 3.1 → 1.4/min, trailing-off 0.35 → 0.12.
+Every number comes from a computation on the waveform. Every coaching claim cites a timestamp. And nothing leaves your machine.
 
-Fix 1 — the calendar logic gets rushed
+```text
+> here's my practice recording, how was the delivery?   [recording.m4a]
+
+Since last time: restarts 3.1 → 1.4/min, trailing-off 0.35 → 0.12.
+
+Fix 1 — this section gets rushed
   Where: 0:52–1:19 — "Tuesday morning looks booked it is not *not* for us…"
   What happened: rolling WPM climbs 164 → 188 here, and all three
   restarts in the talk fall inside this stretch.
   Do instead: rehearse this passage alone, full stop after every clause.
-…
+
+Fix 2 — the ending loses energy
+  Where: 1:41–1:56
+  What happened: energy falls continuously through the final sentence,
+  with trailing-off reaching 0.12.
+  Do instead: pause before the final sentence and keep your volume
+  steady through the last word.
+
+...
 ```
 
 ## What it measures
 
 | Signal | What you get |
 |---|---|
-| Transcript | Verbatim-leaning words with timestamps, sentences |
-| Fillers | `um/uh/er…` (disfluency) vs `like/basically/so…` (discourse markers) — counted separately, with timestamps |
-| Restarts | Repeated n-grams ("not not") and abandoned starts ("that the… that") |
-| Pace | WPM over *speaking time* (pauses removed) vs wall clock; 15 s rolling series |
-| Pauses | micro / natural / long / dead-air counts, every dead-air event located |
-| Pitch | median f0 and range in **semitones** (comparable across voices) |
-| Energy | dynamic range, loudest/quietest passage, **trailing-off** at sentence ends |
-| History | every run recorded; `history.py compare` gives deltas vs your last five |
-| Report | `report.py` — a paste-anywhere markdown digest for people without Claude Code |
+| **Transcript** | Verbatim-leaning words with timestamps and sentences |
+| **Fillers** | `um/uh/er…` (disfluency) vs `like/basically/so…` (discourse markers), counted separately with timestamps |
+| **Restarts** | Repeated n-grams (`not not`) and abandoned starts (`that the… that`) |
+| **Pace** | WPM over *speaking time* vs wall clock; 15-second rolling series |
+| **Pauses** | Micro / natural / long / dead-air counts, with every dead-air event located |
+| **Pitch** | Median f0 and range in **semitones**, comparable across voices |
+| **Energy** | Dynamic range, loudest/quietest passage, and **trailing-off** at sentence ends |
+| **History** | Every run recorded; `history.py compare` gives deltas against your last five |
+| **Report** | `report.py` — a paste-anywhere markdown digest for people without Claude Code |
 
-Anything that can't be measured is `null` with a warning saying why. Multiple
-speakers, silence, music and non-English audio are detected and flagged rather
-than producing garbage.
+Anything that can't be measured is returned as `null` with a warning explaining why.
+
+Multiple speakers, silence, music, and non-English audio are detected and flagged rather than producing misleading results.
 
 ## Install
 
-Requires Python ≥ 3.10 and `ffmpeg` on PATH.
+Requires **Python ≥ 3.10** and `ffmpeg` on PATH.
 
 ```bash
 git clone https://github.com/ritwik-mukherjee/AUDIO-CONNECTOR-FOR-CLAUDE ~/.claude/skills/speech-signals
 pip install -r ~/.claude/skills/speech-signals/requirements.txt
 ```
 
-ffmpeg: `brew install ffmpeg` · `sudo apt install ffmpeg` · `winget install Gyan.FFmpeg`
+Install `ffmpeg`:
 
-That's it. In Claude Code, share a recording and ask how you sounded. The
-first run downloads Whisper large-v3 (~3 GB) once.
+```bash
+brew install ffmpeg
+sudo apt install ffmpeg
+winget install Gyan.FFmpeg
+```
+
+That's it.
+
+In Claude Code, share a recording and ask how you sounded.
+
+The first run downloads Whisper large-v3 (~3 GB) once.
 
 ### Speed
 
-Everything runs locally. On CPU, large-v3 takes roughly **2.5–3× the length
-of the recording**; on a CUDA GPU it's a few seconds. For long recordings
-Claude will offer `--model medium` or `--model small`.
+Everything runs locally.
 
-## Without Claude Code (works with free Claude, ChatGPT, anything)
+- **CPU:** roughly 2.5–3× the length of the recording
+- **CUDA GPU:** a few seconds for typical recordings
+- **Long recordings:** Claude can use `--model medium` or `--model small`
 
-The measuring half needs no Claude account at all. Run the extractor, turn the
-result into a compact report, and paste that into whatever chat model you use:
+## Without Claude Code
+
+The measurement engine doesn't require Claude.
+
+Run the extractor, generate a compact report, and paste it into **Claude, ChatGPT, or any other chat model**:
 
 ```bash
 python scripts/extract.py talk.mp4 --out talk.signals.json
 python scripts/report.py talk.signals.json --out talk.report.md
 ```
 
-`talk.report.md` is ~1,300 words: the coaching rules, the warnings, the
-headline numbers, every filler/restart/dead-air with its timestamp and the
-words around it, the timestamped transcript, and the interpretation bands.
-Paste it in and the model coaches from measurements instead of guessing. You
-lose the Claude Code integration (it can't scrub the full word list), but the
-evidence is the same.
+`talk.report.md` contains:
+
+- coaching rules
+- warnings
+- headline numbers
+- every filler, restart, and dead-air event with timestamps
+- surrounding words for each event
+- timestamped transcript
+- interpretation bands
+
+Paste the report into your model and it can coach from measurements instead of guessing.
+
+You lose the Claude Code integration — it can't directly scrub the full word list — but **the underlying evidence is identical**.
 
 ## Use it as a plain CLI
+
+You can also use `speech-signals` entirely from the command line:
 
 ```bash
 python scripts/extract.py talk.mp4 --out talk.signals.json
@@ -86,43 +114,84 @@ python scripts/history.py list
 python scripts/history.py compare talk.signals.json
 ```
 
-`extract.py` is a pure CLI: same file in → byte-identical JSON out. The schema
-is documented in [docs/schema.md](docs/schema.md); the interpretation
-heuristics Claude uses are in [reference/rubric.md](reference/rubric.md).
+`extract.py` is a pure CLI:
+
+**same file in → byte-identical JSON out.**
+
+The schema is documented in [`docs/schema.md`](docs/schema.md), and the interpretation heuristics used by Claude are documented in [`reference/rubric.md`](reference/rubric.md).
 
 ## Design decisions
 
-- **Measured, never inferred.** No emotion labels, no 1–10 score, no
-  comparison against "average speakers". Scores get optimised; behaviour
-  doesn't.
-- **Pace over speaking time.** Wall-clock WPM conflates "talks slowly" with
-  "pauses a lot" — opposite coaching notes.
-- **Semitones, not Hz.** Pitch variance in Hz isn't comparable between a bass
-  and a soprano.
-- **Fillers split in two.** "um" is hesitation; "basically" is a tic. Different
-  fixes.
-- **Single speaker.** No diarization. Two voices are detected and the run is
-  flagged as invalid rather than blended.
-- **Whisper's word timestamps are contiguous** — every pause gets folded into
-  the next word. We trim word spans to the audible region using the file's
-  own noise floor, otherwise pause metrics read zero on real speech.
+### Measured, never inferred
+
+No emotion labels. No 1–10 score. No comparison against "average speakers".
+
+Scores get optimised. Behaviour doesn't.
+
+### Pace over speaking time
+
+Wall-clock WPM conflates "talks slowly" with "pauses a lot" — which can lead to completely different coaching.
+
+So pace is measured over actual speaking time, with wall-clock pace reported separately.
+
+### Semitones, not Hz
+
+Raw pitch variance in Hz isn't directly comparable between a lower and higher voice.
+
+Pitch range is therefore represented in semitones.
+
+### Fillers are split in two
+
+`um`, `uh`, and `er` are treated as disfluencies.
+
+`like`, `basically`, and `so` are treated as discourse markers.
+
+They represent different behaviours and therefore need different coaching.
+
+### Single speaker by design
+
+There is no diarization.
+
+If two voices are detected, the run is flagged as invalid rather than blending them into one set of measurements.
+
+### Audio evidence comes first
+
+Whisper's word timestamps are contiguous — pauses can get folded into the next word.
+
+`speech-signals` trims word spans to the audible region using the recording's own noise floor. Without this correction, pause metrics can incorrectly read as zero on real speech.
 
 ## Roadmap
 
-- **Verbatim transcription.** The default transcriber drops some fillers, so
-  counts are reported as a floor. [CrisperWhisper](https://huggingface.co/nyrahealth/CrisperWhisper)
-  is trained for verbatim output (tags `[UM]`/`[UH]`, much tighter timestamps
-  around pauses) but is **CC-BY-NC-4.0** and needs a forked transformers
-  build, so it will ship as an explicit opt-in with a licence warning, never
-  as the default. `asr.filler_detection_confidence` already reserves the
-  `"verbatim"` value for it.
-- **Sentence-start attack** — the mirror of trailing-off.
-- **Question → first-word latency** for interview practice.
-- **Emphasis detection** — where pitch and energy peak together in a
-  sentence, so Claude can check the stressed word was the important one.
+### Verbatim transcription
 
-Not planned, on purpose: diarization, video frames, emotion labels, scores
-out of ten.
+The default transcriber can drop some disfluencies, so filler counts are reported as a **floor**, not an exact count.
+
+[CrisperWhisper](https://huggingface.co/nyrahealth/CrisperWhisper) is trained for verbatim output, including `[UM]` / `[UH]` tags and tighter timestamps around pauses.
+
+However, it is **CC-BY-NC-4.0** and requires a forked transformers build.
+
+It will therefore ship as an explicit opt-in with a licence warning, never as the default.
+
+`asr.filler_detection_confidence` already reserves the `"verbatim"` value for it.
+
+### More signals
+
+- **Sentence-start attack** — the mirror of trailing-off
+- **Question → first-word latency** — useful for interview practice
+- **Emphasis detection** — identify where pitch and energy peak together so Claude can check whether the stressed word was actually important
+
+### Not planned
+
+These are intentionally out of scope:
+
+- Diarization
+- Video-frame analysis
+- Emotion labels
+- Scores out of ten
+
+The goal is not to make AI *pretend* it can hear.
+
+The goal is to give AI **measurable evidence about what actually happened in the audio.**
 
 ## Tests
 
@@ -130,10 +199,22 @@ out of ten.
 pytest tests/
 ```
 
-Fixtures are synthesised with known ground truth (a 3-second gap at a known
-offset, a 220 Hz tone, a planted word rate) so the numbers are checked against
-what was planted, not hand-labelled.
+Fixtures are synthesised with known ground truth:
+
+- a 3-second gap at a known offset
+- a 220 Hz tone
+- a planted word rate
+
+The numbers are checked against what was actually planted, rather than relying on hand-labelled examples.
+
+## Development Note
+
+Claude Code was used as an AI-assisted development tool during implementation and iteration.
+
+The speech analysis pipeline itself runs locally and produces deterministic, evidence-backed measurements before any AI interpretation happens.
 
 ## Licence
 
-MIT. Whisper weights are MIT (Systran/faster-whisper).
+MIT.
+
+Whisper weights are MIT ([Systran/faster-whisper](https://github.com/SYSTRAN/faster-whisper)).
