@@ -35,12 +35,12 @@ Fix 2 — the ending loses energy
 | Signal | What you get |
 |---|---|
 | **Transcript** | Verbatim-leaning words with timestamps and sentences |
-| **Fillers** | `um/uh/er…` (disfluency) vs `like/basically/so…` (discourse markers), counted separately with timestamps |
-| **Restarts** | Repeated n-grams (`not not`) and abandoned starts (`that the… that`) |
-| **Pace** | WPM over *speaking time* vs wall clock; 15-second rolling series |
+| **Fillers** | `um/uh/er…` (disfluency) vs `like/basically/so…` (discourse markers), counted separately with timestamps. v2: Whisper is primed to keep ums/uhs, `so/like/right/okay` count only in discourse position, and a gap detector lists *candidate* dropped fillers (never counted) |
+| **Restarts** | Repeated n-grams (`not not`) and abandoned starts (`that the… that`). v2 adds uncounted *candidates* (`the benchmark, the test`, `uh this that`) for the model to confirm |
+| **Pace** | WPM over *speaking time* vs wall clock; 15-second rolling series. v2 adds a 3-second series and the fastest-3 s peak, so a short burst is not averaged away |
 | **Pauses** | Micro / natural / long / dead-air counts, with every dead-air event located |
 | **Pitch** | Median f0 and range in **semitones**, comparable across voices |
-| **Energy** | Dynamic range, loudest/quietest passage, and **trailing-off** at sentence ends |
+| **Energy** | Dynamic range, loudest/quietest passage, and **trailing-off** at sentence ends. v2 adds an explicit closing-sentence fade (last third vs first third) |
 | **History** | Every run recorded; `history.py compare` gives deltas against your last five |
 | **Report** | `report.py` — a paste-anywhere markdown digest for people without Claude Code |
 
@@ -147,6 +147,18 @@ Pitch range is therefore represented in semitones.
 `like`, `basically`, and `so` are treated as discourse markers.
 
 They represent different behaviours and therefore need different coaching.
+
+### Counted vs candidate (v2)
+
+A detector that can be wrong lists its findings as `candidates` with a confidence and a reason. The interpreting model confirms them; they are never silently added to a count.
+
+### Priming Whisper (v2)
+
+A short disfluent `initial_prompt` (no topic words) makes Whisper keep more ums and uhs, and every ASR-reported filler is checked against the audio. `--no-prime` restores v1 behaviour for A/B comparison. Priming can also change the transcript elsewhere, so treat it as an aid, not a guarantee.
+
+### What v2 is validated on
+
+Measured on one real 94-second clip with ground truth, plus synthetic clips: fillers 3/6 to 5/6 (no false alarms), discourse markers 5 to 3, closing fade detected (8.9 dB), a ~330 WPM burst that the 15 s average hid at 204. One filler is still missed and restarts are flagged as candidates rather than counted. That is one clip, not a benchmark: do not read it as general accuracy.
 
 ### Single speaker by design
 

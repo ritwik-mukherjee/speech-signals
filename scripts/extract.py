@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from schema import (  # noqa: E402
     Result, Source, ASR, Transcript, Signals, PIPELINE_VERSION, r2,
 )
+from transcribe import PRIMING_NONE  # noqa: E402
 
 ACCEPTED_EXT = {".mp4", ".mov", ".mkv", ".webm", ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg"}
 MAX_DURATION_SEC = 90 * 60
@@ -115,6 +116,11 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--no-cache", action="store_true", help="force recompute, ignore cache")
     p.add_argument("--model", default="large-v3",
                    help="faster-whisper model size for the default path (default: large-v3)")
+    p.add_argument("--no-prime", action="store_true",
+                   help="v1 behaviour: do not prime Whisper with a disfluent initial_prompt "
+                        "(fewer fillers are recovered; useful as an A/B baseline)")
+    p.add_argument("--initial-prompt", metavar="TEXT",
+                   help="use this Whisper initial_prompt instead of the built-in disfluent one")
     p.add_argument("--cache-dir", default=str(CACHE_DIR), help=f"default: {CACHE_DIR}")
     p.add_argument("--label", help="name for this run in the history (default: file name)")
     p.add_argument("--no-history", action="store_true",
@@ -126,7 +132,7 @@ def empty_asr(args):
     from transcribe import ASRResult, PATH_A_LICENCE
     return ASRResult(words=[], text="", language=None,
                      model_name=f"faster-whisper-{args.model}", licence=PATH_A_LICENCE,
-                     filler_detection_confidence="partial")
+                     filler_detection_confidence="partial", priming=PRIMING_NONE)
 
 
 def analyse(wav_path: Path, src: Path, file_hash: str, args) -> Result:
@@ -152,7 +158,8 @@ def analyse(wav_path: Path, src: Path, file_hash: str, args) -> Result:
         asr = empty_asr(args)
     else:
         t0 = time.time()
-        asr = transcribe(str(wav_path), model_size=args.model, log=log)
+        asr = transcribe(str(wav_path), model_size=args.model, log=log,
+                         prime=not args.no_prime, initial_prompt=args.initial_prompt)
         log(f"[asr] done in {time.time()-t0:.1f}s")
     warnings.extend(asr.warnings)
     # Whisper word spans are contiguous; tighten them to the audible region so
@@ -168,9 +175,10 @@ def analyse(wav_path: Path, src: Path, file_hash: str, args) -> Result:
         t0 = time.time()
         sig.pauses = S.compute_pauses(words, warnings)
         sig.pace = S.compute_pace(words, duration, warnings)
-        sig.fillers = S.compute_fillers(words, duration, asr.language, warnings)
+        sig.pitch, f0, times = S.compute_pitch(y, warnings)   # before fillers: gap candidates need voicing
+        sig.fillers = S.compute_fillers(words, duration, asr.language, warnings,
+                                        y=y, f0=f0, f0_times=times)
         sig.restarts = S.compute_restarts(words, duration, warnings)
-        sig.pitch, f0, times = S.compute_pitch(y, warnings)
         S.detect_multi_speaker(f0, times, warnings)
         sig.energy = S.compute_energy(y, words, sentences, warnings)
         log(f"[signals] done in {time.time()-t0:.1f}s")
@@ -184,7 +192,7 @@ def analyse(wav_path: Path, src: Path, file_hash: str, args) -> Result:
         source=Source(path=str(src.resolve()), sha256=file_hash, duration_sec=r2(duration),
                       container=src.suffix.lstrip(".").lower(), sample_rate_analysed=S.SR),
         asr=ASR(model=asr.model_name, licence=asr.licence, language_detected=asr.language,
-                filler_detection_confidence=filler_conf),
+                filler_detection_confidence=filler_conf, priming=asr.priming),
         transcript=Transcript(text=" ".join(w.w for w in words), words=words, sentences=sentences),
         signals=sig,
         warnings=warnings,
@@ -203,7 +211,10 @@ def main(argv=None) -> int:
 
     cache_dir = Path(args.cache_dir)
     file_hash = sha256_file(src)
-    pipeline_tag = f"{PIPELINE_VERSION}|whisper|{args.model}"
+    priming_tag = ("none" if args.no_prime else
+                   ("custom:" + hashlib.sha256(args.initial_prompt.encode()).hexdigest()[:12]
+                    if args.initial_prompt else "disfluent-v1"))
+    pipeline_tag = f"{PIPELINE_VERSION}|whisper|{args.model}|prime={priming_tag}"
     key = cache_key(file_hash, pipeline_tag)
     wav_path = cache_dir / f"{key}.wav"
     json_path = cache_dir / f"{key}.json"

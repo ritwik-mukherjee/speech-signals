@@ -34,7 +34,10 @@ Also check `asr.filler_detection_confidence`:
 
 - `"partial"` (default path) — **say this explicitly**: "filler count is a floor,
   not a ceiling — the default transcriber tends to drop some ums." Never present
-  a partial count as exact.
+  a partial count as exact. As of v2 the transcriber is *primed* with a short
+  disfluent prompt (`asr.priming = "disfluent-v1"`), which recovers more ums
+  and uhs, but the count is still a floor: on the benchmark recording it found
+  5 of 6. Say "at least N".
 - `"verbatim"` — CrisperWhisper was used; counts are trustworthy.
 - `"unsupported_language"` — counts are null; see above.
 
@@ -55,6 +58,22 @@ These are hesitation: the mouth started before the plan was ready.
 | 5–10 | Noticeable. Listeners start counting. |
 | > 10 | Dominant. This is probably fix #1. |
 
+**Counted vs candidates (v2).** `total` / `by_token` / `occurrences` are
+fillers the transcript contains **and** the audio supports. Two extra lists
+exist, and you must never fold them into the count silently:
+
+- `candidates` — a sustained, voiced, level sound inside a pause that the
+  transcript has no word for (a dropped "um"/"uh" is exactly this). Each has
+  `t`, `end`, `duration`, `between` (the words either side) and a
+  `confidence`. Report as "N counted, plus M possible the transcript dropped
+  (at mm:ss)". Candidates are deliberately conservative: a filler that runs
+  straight out of a word with no dip is not listed, and a held vowel at the
+  end of a word occasionally is. An empty list does **not** mean no missed
+  fillers.
+- `unsupported_by_audio` — the transcript says "um" but the audio shows
+  nothing there (a primed model can invent one). These are already excluded
+  from the count; mention them only if there are several.
+
 **Look at `occurrences`, not just the total.** Where they land matters more
 than how many:
 
@@ -71,10 +90,16 @@ than how many:
 
 ### 1.2 `discourse_marker` — like, you know, I mean, basically, actually, literally, so, right, okay
 
-These are verbal tics, not hesitation. They are also *sometimes legitimate
-words* ("I like it", "you're right") — the tool counts every instance and
-cannot tell the difference. Before citing one, glance at the surrounding words
-in `transcript.words` and drop any that are clearly content.
+These are verbal tics, not hesitation. Four of them are also ordinary words
+("I like it", "turn right", "say so", "okay then"), so as of v2 **`so`,
+`like`, `right` and `okay` are counted only in discourse position**: opening a
+unit (first word, after a full stop, after a pause ≥ 0.3 s, or straight after
+a filler), or — for `like`/`right`/`okay` — set off by a comma. A `so` after a
+comma is a conjunction and is never counted. Everything the tool judged to be
+ordinary use is reported in `not_counted` (e.g. `{"so": 2}`) so nothing is
+hidden. `basically`, `actually`, `literally`, `you know`, `i mean` are counted
+wherever they occur. Before citing one, still glance at the surrounding words
+in `transcript.words`: a pause-based rule cannot tell every case apart.
 
 | `per_minute` | Reads as |
 |---|---|
@@ -84,8 +109,8 @@ in `transcript.words` and drop any that are clearly content.
 
 *Fix:* target the single most frequent token in `by_token`, not all of them.
 "You said 'basically' 14 times" is actionable; "reduce filler words" is not.
-Sentence-initial "so" (`t` within 0.3 s of a sentence start) is the most
-common one and the easiest to drop — just start on the next word.
+Sentence-initial "so" is the most common one and the easiest to drop — just
+start on the next word.
 
 ---
 
@@ -97,6 +122,23 @@ Self-interruptions, measured from the token stream. Two types:
   "the plumber the plumber".
 - `restart` — X · Y · X with a pause before the second X: "that the … that".
   The speaker started a phrase, abandoned it, and re-attempted.
+
+**Counted vs candidates (v2).** `total`, `by_type` and `occurrences` are the
+two classes above. `restarts.candidates` lists self-corrections that look like
+restarts but are also ordinary fluent speech, so they are *not* counted. Each
+has `type`, `text` (the quote), `t`, `confidence` and a `reason`:
+
+- `determiner_repeat` — "the benchmark, the test": a noun phrase restated with
+  the same article. Lists ("the GPU, the driver, the precision and the …") are
+  filtered out, but "at the store the manager said" has the same shape.
+- `word_swap` — "uh this that is…": one pronoun/demonstrative abandoned for
+  another, only listed right after a filler (medium) or after a pause (low).
+- `fragment` — a word the transcriber itself marked as cut off ("th-").
+
+**You are the judge.** Read each quote in context: if the speaker restated or
+abandoned the phrase, report it as a restart ("1 counted, plus 2 I confirmed
+from the transcript: …"); if it is fluent, drop it. Say that you made the call.
+Never add a candidate to a count without saying so.
 
 These are the most direct evidence of **composing in real time** — the
 speaker's plan ran out mid-phrase. They matter more than fillers because they
@@ -167,6 +209,22 @@ excitement or a passage they know too well and rush).
 
 Windows at 0 WPM are dead air or an intro/outro; don't read them as "slow".
 
+**The 15 s series smears short bursts.** A 6 s run at ~330 wpm inside an
+otherwise 120 wpm talk reads only ~200 in `rolling_wpm`. v2 adds three fields
+for exactly that:
+
+- `rolling_wpm_3s` — the same measure over 3 s windows (1 s hop).
+- `peak_wpm_3s` — `{t, wpm}` of the fastest 3 s window.
+- `fastest_run` — `{start, end, words, wpm}`: the fastest sustained stretch
+  (≥ 20 words, ≥ 3 s), grown while it holds ≥ 90 % of its peak rate.
+
+If `fastest_run.wpm` is more than ~1.5× `wpm_speaking`, there is a burst:
+quote the words in `[start, end]`, state the wpm, and say what is going on
+around it (a rushed list, an aside, material they know too well). Use
+`rolling_wpm` for the overall shape and `fastest_run` for the specific moment.
+A short window is noisy (±20 wpm per word); never quote `peak_wpm_3s` to more
+precision than "about".
+
 ---
 
 ## 3. Pauses — `signals.pauses`
@@ -230,11 +288,25 @@ level depends on mic gain and is **not** a delivery metric. Use only the
 | 3–6 | Normal dynamic range. |
 | > 6 | Wide dynamics. Either expressive or inconsistent mic distance — check `quietest_window`/`loudest_window`: if they're seconds apart it's expression, if they're minutes apart it's probably mic position drift. |
 
-### 5.2 `trailing_off_sentence_fraction`
+### 5.2 `trailing_off_sentence_fraction` and `closing_sentence`
 
-Fraction of sentences (≥ 2 s long) where the volume drops steeply over the
-final 20 % (slope steeper than −8 dB/s). This is invisible in a transcript and
-one of the most common, most fixable problems.
+Fraction of sentences (≥ 2 s long) that trail off, by either of two tests:
+the volume drops steeply over the final 20 % (slope steeper than −8 dB/s), **or**
+(v2) the sentence's last third is ≥ 6 dB quieter than its first third, measured
+over speech frames only so pauses cannot fake a drop. The second test catches a
+gradual fade that the slope test misses (a 9 dB fade over a second is only
+−4.7 dB/s). This is invisible in a transcript and one of the most common, most
+fixable problems.
+
+`energy.closing_sentence` (v2) is the same first-third/last-third comparison
+for the **last sentence only**: `{start, end, first_third_db, last_third_db,
+drop_db, trailing_off}`. The conclusion is the line the audience remembers, so
+a fade there deserves its own mention even when the overall fraction is low:
+"your closing sentence (mm:ss) falls from −17 to −24 dB, a 7 dB drop". Under
+3 dB = holds its level, 3–6 = slight fade, ≥ 6 = trailing off. The end of this
+sentence is extended over audio that is still audible, because the transcriber
+stamps the last word early. The fraction is *not* comparable with a v1 run:
+the definition now includes the fade test.
 
 | Value | Reads as |
 |---|---|

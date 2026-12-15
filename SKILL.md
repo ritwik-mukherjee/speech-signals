@@ -60,7 +60,17 @@ says what to do for each.
 
 Then check `asr.filler_detection_confidence`. If it is `"partial"` (the
 default), say so: the filler count is a floor, not an exact figure, because
-the default transcriber drops some disfluencies.
+the default transcriber drops some disfluencies (v2 primes it to keep more:
+`asr.priming`).
+
+**v2: counted vs candidates.** The JSON separates what is *counted* from what is
+only *flagged*: `fillers.disfluency.candidates` (a held voiced sound in a gap
+where the transcript has no word) and `restarts.candidates` (a repeated
+article, a pronoun swap, a cut-off fragment). Report counts as "N counted, plus
+M candidates", read each candidate's quote and timestamp, and say which you
+judged real. Do not add a candidate to a count without saying so. Ambiguous
+discourse markers the tool judged to be ordinary words are in
+`discourse_marker.not_counted`.
 
 ## 3. Interpret with the rubric
 
@@ -92,9 +102,13 @@ from, not from reading each metric in isolation.
 
 ## 5. Known limitation: filler counts are a floor
 
-The transcriber (faster-whisper, MIT) is tuned to preserve disfluencies but
-still drops some. A verbatim path using CrisperWhisper (CC-BY-NC-4.0,
-non-commercial) is on the roadmap; until then, always present filler counts
-as "at least N", never as exact. Do not try to recover missed fillers from
+The transcriber (faster-whisper, MIT) is tuned to preserve disfluencies and, in
+v2, primed with a short disfluent prompt (`--no-prime` turns that off;
+`--initial-prompt TEXT` replaces it). It still drops some: on the Dec 2026
+benchmark recording, priming took it from 3 to 5 of 6 planted fillers. A verbatim
+path using CrisperWhisper (CC-BY-NC-4.0, non-commercial) is not shipped;
+the licence needs a decision first. Until then, always present filler counts as
+"at least N", never as exact. Do not try to recover missed fillers from
 context — that would be inference, and this skill's whole point is that it
-doesn't do that.
+doesn't do that. The `candidates` lists are *measured* sounds and word
+patterns, not guesses, but they are unconfirmed: label them as such.

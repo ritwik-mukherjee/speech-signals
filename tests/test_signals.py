@@ -133,8 +133,9 @@ def test_filler_word_boundary_not_substring():
     f = S.compute_fillers(words, 10.0, "en", [])
     assert f.disfluency.by_token == {"um": 1}
     assert f.disfluency.occurrences == [{"token": "um", "t": 0.0}]
-    assert f.discourse_marker.by_token == {"like": 1}
-    assert f.discourse_marker.occurrences[0]["t"] == pytest.approx(3.5)
+    # v2: "I like it" is a verb, not a discourse marker (root cause 3 of the Dec 14 benchmark)
+    assert f.discourse_marker.by_token == {}
+    assert f.discourse_marker.not_counted == {"like": 1}
 
 
 def test_multiword_markers_span_tokens():

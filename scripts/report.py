@@ -74,6 +74,10 @@ Rules — these are not optional:
 5. No score out of 10. No comparison to "average speakers". The bands below
    are heuristics from coaching practice, not authoritative thresholds.
 6. If a metric is "n/a" it could not be measured — do not estimate it.
+7. Counts are for CONFIRMED events only. Anything listed as a "candidate" is a
+   measured sound or word pattern that might be a filler or a restart; say
+   "N counted, plus M candidates" and judge each candidate from its quote and
+   timestamp. Never add candidates to a count without saying you did.
 """
 
 BANDS = """\
@@ -99,7 +103,14 @@ Interpretation bands (heuristics):
   >4 animated. Fix for flat: land 2–3 key sentences by dropping pitch on the
   last stressed word, then pausing — contrast, not a general lift.
 - energy_stdev_db (over speech only): <3 compressed · 3–6 normal · >6 wide.
-- trailing_off_sentence_fraction (sentences whose last 20 % drops steeply):
+- peak_wpm_3s / fastest_run: the 15 s series smears a short burst (a 320 wpm
+  run can read ~200). A burst well above wpm_speaking (>1.5×) is where to look
+  for under-rehearsed material; quote the words at its timestamp.
+- closing_sentence.drop_db (last third vs first third of the final sentence):
+  <3 holds its level · 3–6 slight fade · ≥6 trailing_off (a real fade). The
+  conclusion is the line the audience remembers, so a fade there matters most.
+- trailing_off_sentence_fraction (sentences whose last 20 % drops steeply, or
+  whose last third is ≥6 dB under the first third):
   <0.15 good · 0.15–0.35 some ends swallowed · >0.35 a pattern. Before
   blaming delivery, ask whether the mic was moving — if energy_stdev is low
   too it may be mic distance. Fix: last three words at the volume of the
@@ -123,7 +134,8 @@ def build(d: dict, trend: Optional[dict]) -> str:
     P(f"Recording: {mmss(src['duration_sec'])} long · {len(words)} words · "
       f"{len(sents)} sentences · transcriber {asr['model']} · "
       f"language {asr['language_detected'] or 'unknown'} · "
-      f"filler detection: {asr['filler_detection_confidence']}")
+      f"filler detection: {asr['filler_detection_confidence']}"
+      + (f" (whisper priming: {asr['priming']})" if asr.get("priming") else ""))
     P("")
 
     # --- warnings
@@ -169,6 +181,18 @@ def build(d: dict, trend: Optional[dict]) -> str:
       f"voiced {fmt(pitch['voiced_fraction'])}")
     P(f"- energy: stdev {fmt(energy['energy_stdev_db'], ' dB')} · "
       f"trailing_off_sentence_fraction {fmt(energy['trailing_off_sentence_fraction'])}")
+    pk, fr, cs = pace.get("peak_wpm_3s"), pace.get("fastest_run"), energy.get("closing_sentence")
+    if pk:
+        P(f"- fastest 3 s window: {pk['wpm']} wpm at {mmss(pk['t'])}")
+    if fr:
+        P(f"- fastest burst: {fr['wpm']} wpm over {fr['words']} words, {mmss(fr['start'])}–{mmss(fr['end'])}")
+    if cs:
+        P(f"- closing sentence ({mmss(cs['start'])}–{mmss(cs['end'])}): first third {cs['first_third_db']} dB → "
+          f"last third {cs['last_third_db']} dB = {cs['drop_db']} dB drop"
+          + (" — trailing off" if cs["trailing_off"] else ""))
+    nc = fl["discourse_marker"].get("not_counted")
+    if nc:
+        P(f"- not counted as discourse markers (ordinary word use): {nc}")
     P("")
 
     # --- where things happened
@@ -193,6 +217,24 @@ def build(d: dict, trend: Optional[dict]) -> str:
         P("Restarts / repeats:")
         for o in rs["occurrences"][:MAX_OCCURRENCES]:
             P(f"- {mmss(o['t'])} [{o['type']}] \"{o['text']}\"")
+    if fr:
+        P(f"Fastest burst: {mmss(fr['start'])}–{mmss(fr['end'])} at {fr['wpm']} wpm — "
+          f"\"{words_around(words, fr['start'], 0, 9)}…\"")
+    fc = fl["disfluency"].get("candidates")
+    if fc:
+        P("Possible fillers the transcript dropped (NOT counted; a held voiced sound sits in the gap — confirm or ignore):")
+        for c in fc[:MAX_OCCURRENCES]:
+            a, b = c["between"]
+            P(f"- {mmss(c['t'])} ({c['duration']} s, {c['confidence']} confidence) between \"{a}\" and \"{b}\"")
+    uns = fl["disfluency"].get("unsupported_by_audio")
+    if uns:
+        P("Excluded from the count (transcript says filler, audio shows nothing there): "
+          + ", ".join(f"{u['token']}@{mmss(u['t'])}" for u in uns))
+    rc = rs.get("candidates")
+    if rc:
+        P("Possible restarts (NOT counted; could also be fluent speech — judge from the quote):")
+        for c in rc[:MAX_OCCURRENCES]:
+            P(f"- {mmss(c['t'])} [{c['type']}, {c['confidence']}] \"{c['text']}\" — {c['reason']}")
     for label, win in (("Loudest 5 s", energy["loudest_window"]), ("Quietest 5 s", energy["quietest_window"])):
         if win:
             s = sentence_at(sents, win["start"])

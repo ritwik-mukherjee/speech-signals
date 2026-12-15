@@ -35,6 +35,14 @@ ROLLING_WINDOW_SEC = 15.0
 ROLLING_HOP_SEC = 5.0
 MIN_DURATION_FOR_ROLLING = 20.0   # §6.3
 
+# v2: the 15 s window smears a short burst (a ~320 wpm run reads as ~200), so
+# also report a 3 s window series and the fastest pause-free run.
+SHORT_WINDOW_SEC = 3.0
+SHORT_HOP_SEC = 1.0
+BURST_MIN_WORDS = 20              # a burst is at least this many words …
+BURST_MIN_SEC = 3.0               # … over at least this long (two quick words are not a burst)
+BURST_KEEP_FRACTION = 0.9         # a burst extends while it holds this share of its peak rate
+
 # --- pitch ------------------------------------------------------------------
 PITCH_FRAME = 1024   # 64 ms at 16 kHz
 PITCH_HOP = 256      # 16 ms
@@ -54,6 +62,16 @@ SPEECH_MIN_DB = -80.0             # frames quieter than this are digital silence
 TRAILING_TAIL_FRACTION = 0.20
 TRAILING_MIN_TAIL_FRAMES = 4      # ≥ 0.4 s of tail → sentence ≥ 2 s
 TRAILING_SLOPE_DB_PER_SEC = -8.0  # steeper (more negative) than this = trailing off
+# v2: the slope test alone missed a real ~4.7 dB/s fade, so a sentence is also
+# flagged when its last third is this much quieter than its first third
+# (power mean over speech frames only, so pauses cannot fake or hide a drop).
+TRAILING_DROP_DB = 6.0
+TRAILING_MIN_THIRD_FRAMES = 3     # ≥ 0.3 s of speech in each third to compare them
+# Nothing follows the last word to bound it, and Whisper ends it early, which
+# cuts the quietest part off a fade. The last sentence is therefore extended
+# over audio still this far above the noise floor, by at most the cap below.
+TRAILING_EXTEND_ABOVE_FLOOR_DB = 10.0
+TRAILING_EXTEND_MAX_SEC = 1.0
 
 # --- restarts ---------------------------------------------------------------
 REPEAT_MAX_NGRAM = 3              # "not not", "the plumber the plumber", up to 3-grams
@@ -63,6 +81,17 @@ RESTART_MIN_GAP = PAUSE_MIN       # the re-attempt must come after a real pause
 # ("…the agent offered | the only signal…"); a restart on them is still caught
 # by the immediate-repeat class ("the the").
 RESTART_EXCLUDE = {"a", "an", "the", "and", "or", "of", "to"}
+# v2 candidate classes (reported separately, never counted in restarts.total):
+# fluent speech also says "the store the manager said" and "this, that, or the
+# other", so text alone cannot confirm these; the interpreting model does.
+CAND_DETERMINERS = {"the", "a", "an", "my", "our", "your", "his", "her", "their", "its"}
+CAND_SWAP_FIRST = {"i", "we", "you", "they", "he", "she", "it", "this", "these", "those"}
+CAND_SWAP_SECOND = CAND_SWAP_FIRST | {"that"}
+# Adjacent pairs that are ordinary fluent English ("do it this way", "make it that way").
+CAND_SWAP_FLUENT_PAIRS = {("it", "this"), ("it", "these"), ("it", "those"), ("it", "that")}
+CAND_LIST_WINDOW = 6              # tokens either side searched for a list structure
+CAND_LIST_MIN_REPEATS = 3         # the same determiner this often nearby = an enumeration
+CAND_SWAP_MIN_GAP = PAUSE_MIN
 
 # --- word-boundary refinement ----------------------------------------------
 REFINE_FRAME_SEC = 0.010          # 10 ms frames
@@ -84,6 +113,39 @@ DISCOURSE_TOKENS = [
     "like", "you know", "i mean", "basically", "actually", "literally",
     "so", "right", "okay",
 ]
+# v2: these four are ordinary words most of the time ("say so", "I like it",
+# "turn right"). They count as discourse markers only in discourse position.
+# "so" is the strictest: ", so the number…" is a conjunction, not a filler.
+AMBIGUOUS_DISCOURSE = {"so", "like", "right", "okay"}
+SENTENCE_START_PUNCT = re.compile(r"[.!?…][\"'”’)\]]*$")
+CLAUSE_BREAK_PUNCT = re.compile(r"[,;:—–-][\"'”’)\]]*$")
+DISCOURSE_PAUSE_BEFORE = PAUSE_NATURAL   # a pause this long before the token = it starts a unit
+
+# --- gap fillers (v2) --------------------------------------------------------
+# Whisper drops some "um"/"uh" even when primed. They leave a gap in the word
+# timestamps that is not silent: a sustained, steady, voiced sound. This looks
+# for exactly that inside inter-word gaps and reports it as a CANDIDATE.
+GAP_CAND_MIN_GAP = 0.25           # only gaps at least this long are searched
+GAP_FRAME_SEC = 0.010
+GAP_ACTIVE_ABOVE_FLOOR_DB = 12.0  # active = this far above the file's noise floor …
+GAP_MIN_RUN_SEC = 0.20            # … for at least this long (a word tail or click is shorter)
+GAP_MAX_RUN_SEC = 0.80            # longer than this is speech or noise, not a filler
+GAP_MERGE_DIP_FRAMES = 2          # dips shorter than 20 ms do not split a run
+GAP_PLATEAU_STD_DB = 4.0          # a held vowel is level; a decaying word tail is not
+GAP_PLATEAU_STD_MEDIUM_DB = 3.0
+GAP_REL_LEVEL_DB = 12.0           # a filler is spoken within this of the speech level
+GAP_MIN_VOICED = 0.70             # fraction of the run's frames pyin calls voiced
+GAP_MIN_VOICED_MEDIUM = 0.90
+# A held vowel that touches the previous or next word is indistinguishable from
+# that word's own tail/onset: Whisper's word ends run 0.2–0.3 s early, which
+# leaves a word's last syllable "in the gap" (every false candidate on the
+# synthetic clips, and the one on the benchmark clip, had this profile). So a
+# candidate must be separated from both neighbours by a quiet dip. Cost: a filler
+# that flows straight out of a word without any dip is missed (recall).
+GAP_MIN_SEPARATION_SEC = 0.04
+GAP_NEAR_ASR_FILLER_SEC = 0.5     # already explained by an ASR-reported filler
+ASR_FILLER_SUPPORT_MARGIN_DB = 10.0   # an ASR filler needs activity this far above the floor
+ASR_FILLER_SUPPORT_PAD_SEC = 0.3      # … within its (loose) timestamps ± this
 
 
 # =============================================================================
@@ -304,6 +366,7 @@ def compute_pace(words: list[Word], duration_sec: float, warnings: list[str]) ->
         warnings.append("pace: zero speaking time — wpm_speaking not computed.")
 
     pace = Pace(wpm_speaking=r2(wpm_speaking), wpm_wall_clock=r2(wpm_wall))
+    pace.fastest_run = _fastest_run(words)
 
     if duration_sec < MIN_DURATION_FOR_ROLLING:
         warnings.append(
@@ -330,7 +393,61 @@ def compute_pace(words: list[Word], duration_sec: float, warnings: list[str]) ->
 
     pace.rolling_wpm = rolling
     pace.pace_variance = r2(_stdev(r["wpm"] for r in rolling))
+
+    # v2: 3 s windows, 1 s hop — the same word-midpoint rule as above.
+    short = []
+    t = 0.0
+    while t + SHORT_WINDOW_SEC <= duration_sec + 1e-9:
+        c = int(np.sum((mids >= t) & (mids < t + SHORT_WINDOW_SEC)))
+        short.append({"t": r2(t), "wpm": r2(c / SHORT_WINDOW_SEC * 60.0)})
+        t += SHORT_HOP_SEC
+    if short:
+        pace.rolling_wpm_3s = short
+        top = max(short, key=lambda r: r["wpm"])    # first of equals: deterministic
+        pace.peak_wpm_3s = {"t": top["t"], "wpm": top["wpm"]}
     return pace
+
+
+def _fastest_run(words: list[Word]) -> Optional[dict]:
+    """The fastest sustained stretch of speech.
+
+    Slides a window of BURST_MIN_WORDS consecutive words over the transcript and
+    keeps the one with the highest words / (first start → last end), then grows
+    it word by word at either end while the rate stays at or above
+    BURST_KEEP_FRACTION of that peak, so a burst reports its real extent. Pauses
+    inside the window count as time, so a "burst" that is mostly silence cannot
+    score high. Needs ≥ BURST_MIN_WORDS words and ≥ BURST_MIN_SEC seconds;
+    returns None otherwise."""
+    n = len(words)
+    k = BURST_MIN_WORDS
+    if n < k:
+        return None
+    best_i, best_wpm = None, 0.0
+    for i in range(n - k + 1):
+        span = words[i + k - 1].end - words[i].start
+        if span < BURST_MIN_SEC:
+            continue
+        wpm = k / span * 60.0
+        if wpm > best_wpm:                       # first of equals: deterministic
+            best_i, best_wpm = i, wpm
+    if best_i is None:
+        return None
+    lo, hi = best_i, best_i + k - 1
+    floor_wpm = best_wpm * BURST_KEEP_FRACTION
+    while True:
+        grew = False
+        for nlo, nhi in ((lo - 1, hi), (lo, hi + 1)):
+            if nlo < 0 or nhi >= n:
+                continue
+            span = words[nhi].end - words[nlo].start
+            if (nhi - nlo + 1) / span * 60.0 >= floor_wpm:
+                lo, hi, grew = nlo, nhi, True
+                break
+        if not grew:
+            break
+    span = words[hi].end - words[lo].start
+    return {"start": r3(words[lo].start), "end": r3(words[hi].end),
+            "words": hi - lo + 1, "wpm": r2((hi - lo + 1) / span * 60.0)}
 
 
 # =============================================================================
@@ -339,18 +456,34 @@ def compute_pace(words: list[Word], duration_sec: float, warnings: list[str]) ->
 
 _STRIP = re.compile(r"^[^\w]+|[^\w]+$")
 
+# Primed Whisper writes the same sound several ways ("Umm,", "uhh", "hmmm").
+# Fold them onto the lexicon so one filler is never missed or double counted.
+_CANON = [
+    (re.compile(r"^(?:u+m+|u+h+m+|e+h*m+|e+r+m+)$"), "um"),
+    (re.compile(r"^u+h+$"), "uh"),
+    (re.compile(r"^e+r+$"), "er"),
+    (re.compile(r"^a+h+$"), "ah"),
+    (re.compile(r"^h+m+$"), "hmm"),
+    (re.compile(r"^m{2,}$"), "mm"),
+]
+
 
 def normalise_token(tok: str) -> str:
-    """Lower-case, strip surrounding punctuation. CrisperWhisper emits ``[UM]``
-    / ``[UH]`` — those normalise to ``um`` / ``uh`` naturally."""
-    return _STRIP.sub("", tok.lower())
+    """Lower-case, strip surrounding punctuation, fold disfluency spellings
+    ("Umm," -> "um"). CrisperWhisper emits ``[UM]`` / ``[UH]`` — those
+    normalise to ``um`` / ``uh`` naturally."""
+    t = _STRIP.sub("", tok.lower())
+    for pat, canon in _CANON:
+        if pat.match(t):
+            return canon
+    return t
 
 
-def _match_lexicon(words: list[Word], lexicon: list[str]) -> tuple[dict[str, int], list[dict]]:
+def _match_lexicon_idx(words: list[Word], lexicon: list[str]) -> list[tuple[str, int]]:
     """Word-boundary regex match over the normalised token stream. Multi-word
-    entries match across adjacent tokens. Returns (by_token, occurrences)."""
+    entries match across adjacent tokens. Returns (entry, index of first token),
+    longest entries first, then in stream order."""
     toks = [normalise_token(w.w) for w in words]
-    # Build the joined text and a char-offset → token-index map.
     text_parts, offsets = [], []
     pos = 0
     for i, t in enumerate(toks):
@@ -359,9 +492,7 @@ def _match_lexicon(words: list[Word], lexicon: list[str]) -> tuple[dict[str, int
         pos += len(t) + 1
     text = " ".join(text_parts)
     starts_at = {o: i for i, o in enumerate(offsets)}
-
-    by_token = {tok: 0 for tok in lexicon}
-    occurrences = []
+    hits: list[tuple[str, int]] = []
     # Longest entries first so "you know" is not shadowed by anything shorter.
     for entry in sorted(lexicon, key=len, reverse=True):
         pat = re.compile(r"\b" + re.escape(entry) + r"\b")
@@ -369,15 +500,176 @@ def _match_lexicon(words: list[Word], lexicon: list[str]) -> tuple[dict[str, int
             idx = starts_at.get(m.start())
             if idx is None:      # matched mid-token; cannot happen with \b, guard anyway
                 continue
-            by_token[entry] += 1
-            occurrences.append({"token": entry, "t": r3(words[idx].start)})
+            hits.append((entry, idx))
+    return hits
+
+
+def _match_lexicon(words: list[Word], lexicon: list[str]) -> tuple[dict[str, int], list[dict]]:
+    """(by_token, occurrences) over every hit — the v1 contract, kept for callers."""
+    hits = _match_lexicon_idx(words, lexicon)
+    by_token = {tok: 0 for tok in lexicon}
+    occurrences = []
+    for entry, idx in hits:
+        by_token[entry] += 1
+        occurrences.append({"token": entry, "t": r3(words[idx].start)})
     occurrences.sort(key=lambda o: (o["t"], o["token"]))
-    by_token = {k: v for k, v in by_token.items() if v > 0}
-    return by_token, occurrences
+    return {k: v for k, v in by_token.items() if v > 0}, occurrences
+
+
+def _starts_unit(words: list[Word], idx: int) -> bool:
+    """True if word idx opens a new sentence/unit: the first word, after terminal
+    punctuation, after a real pause, or straight after a disfluency filler."""
+    if idx == 0:
+        return True
+    prev = words[idx - 1]
+    if SENTENCE_START_PUNCT.search(prev.w):
+        return True
+    if words[idx].start - prev.end >= DISCOURSE_PAUSE_BEFORE:
+        return True
+    return normalise_token(prev.w) in DISFLUENCY_TOKENS
+
+
+def _is_discourse_use(words: list[Word], idx: int, token: str) -> bool:
+    """Is an ambiguous word (so/like/right/okay) acting as a discourse marker?
+
+    "so": only when it opens a unit. ", so the number was wrong" is a
+    conjunction, and "say so" is a pronoun — neither is a filler.
+    "like"/"right"/"okay": also when set off by a comma ("it was, like, huge")."""
+    if token == "so" and idx > 0 and CLAUSE_BREAK_PUNCT.search(words[idx - 1].w) \
+            and normalise_token(words[idx - 1].w) not in DISFLUENCY_TOKENS:
+        return False          # "simple, [pause] so the whole…": a conjunction, however long the pause
+    if _starts_unit(words, idx):
+        return True
+    if token == "so":
+        return False
+    prev_raw = words[idx - 1].w
+    return bool(CLAUSE_BREAK_PUNCT.search(prev_raw) or CLAUSE_BREAK_PUNCT.search(words[idx].w))
+
+
+# --- acoustic helpers for filler checks -------------------------------------
+
+def _frame_db_10ms(y: np.ndarray) -> np.ndarray:
+    """Mean-power dBFS per non-overlapping 10 ms frame (floored)."""
+    n = int(SR * GAP_FRAME_SEC)
+    nframes = len(y) // n
+    if nframes == 0:
+        return np.zeros(0)
+    fr = y[: nframes * n].reshape(nframes, n).astype(np.float64)
+    return np.maximum(10.0 * np.log10(np.mean(fr ** 2, axis=1) + 1e-12), DB_FLOOR)
+
+
+def _asr_filler_audible(db: np.ndarray, floor: float, w: Word) -> bool:
+    """Does the audio show any activity where the ASR says a filler is? Whisper
+    timestamps are loose, hence the padding. Guards against prompt-induced
+    hallucination (a primed model can write an "um" over silence)."""
+    a = max(0, int((w.start - ASR_FILLER_SUPPORT_PAD_SEC) / GAP_FRAME_SEC))
+    b = min(db.size, int(np.ceil((w.end + ASR_FILLER_SUPPORT_PAD_SEC) / GAP_FRAME_SEC)))
+    if b <= a:
+        return False
+    return bool(np.max(db[a:b]) > floor + ASR_FILLER_SUPPORT_MARGIN_DB)
+
+
+def find_gap_filler_candidates(y: np.ndarray, words: list[Word],
+                               f0: Optional[np.ndarray], f0_times: Optional[np.ndarray],
+                               asr_filler_times: list[float]) -> list[dict]:
+    """Voiced, level, sustained sounds inside inter-word gaps — fillers the ASR dropped.
+
+    A candidate must (all measured): sit in a gap ≥ GAP_CAND_MIN_GAP between
+    words; be audible (≥ 12 dB above the noise floor) for 0.20–0.80 s; hold a
+    steady level (std ≤ 4 dB: a held "mmm/uhh", not a decaying word tail or a
+    consonant burst); be at least ~speech level − 12 dB (so faint background
+    speech is ignored); and be ≥ 70 % voiced per pyin (so breaths and clicks
+    are ignored). It must not sit within 0.5 s of an ASR-reported filler.
+
+    These are CANDIDATES, never added to the filler total: the interpreting model
+    confirms them against the transcript. Precision was chosen over recall — see
+    GAP_MIN_SEPARATION_SEC."""
+    if y.size == 0 or len(words) < 2 or f0 is None or f0_times is None:
+        return []
+    db = _frame_db_10ms(y)
+    if db.size == 0:
+        return []
+    floor = float(np.percentile(db, REFINE_FLOOR_PCTL))
+    active_thr = floor + GAP_ACTIVE_ABOVE_FLOOR_DB
+    inside = np.zeros(db.size, dtype=bool)
+    for w in words:
+        inside[max(0, int(w.start / GAP_FRAME_SEC)): min(db.size, int(np.ceil(w.end / GAP_FRAME_SEC)))] = True
+    ref_frames = db[inside & (db > active_thr)]
+    if ref_frames.size < 10:
+        return []
+    speech_ref = float(np.median(ref_frames))
+    # 30 ms moving power mean: a 110 Hz voice is ~1 period per 10 ms frame, which
+    # makes raw 10 ms levels flicker; smoothing measures the held level instead.
+    lin = 10.0 ** (db / 10.0)
+    kernel = np.ones(3) / 3.0
+    smooth = 10.0 * np.log10(np.maximum(np.convolve(lin, kernel, mode="same"), 1e-12))
+    voiced = np.isfinite(f0)
+
+    out: list[dict] = []
+    for i in range(len(words) - 1):
+        a, b = words[i].end, words[i + 1].start
+        if b - a < GAP_CAND_MIN_GAP:
+            continue
+        ia, ib = int(np.ceil(a / GAP_FRAME_SEC)), min(db.size, int(b / GAP_FRAME_SEC))
+        if ib - ia < int(GAP_MIN_RUN_SEC / GAP_FRAME_SEC):
+            continue
+        act = db[ia:ib] > active_thr
+        # runs of active frames, bridging dips shorter than GAP_MERGE_DIP_FRAMES
+        runs, start, quiet = [], None, 0
+        for k, v in enumerate(act):
+            if v:
+                if start is None:
+                    start = k
+                quiet = 0
+            elif start is not None:
+                quiet += 1
+                if quiet > GAP_MERGE_DIP_FRAMES:
+                    runs.append((start, k - quiet + 1))
+                    start, quiet = None, 0
+        if start is not None:
+            runs.append((start, len(act) - quiet))
+        for s0, e0 in runs:
+            dur = (e0 - s0) * GAP_FRAME_SEC
+            if dur < GAP_MIN_RUN_SEC or dur > GAP_MAX_RUN_SEC:
+                continue
+            if s0 * GAP_FRAME_SEC < GAP_MIN_SEPARATION_SEC \
+                    or (len(act) - e0) * GAP_FRAME_SEC < GAP_MIN_SEPARATION_SEC:
+                continue     # touches a neighbouring word: that word's tail/onset, not a filler
+            seg = smooth[ia + s0: ia + e0]
+            t0, t1 = (ia + s0) * GAP_FRAME_SEC, (ia + e0) * GAP_FRAME_SEC
+            if float(np.std(seg)) > GAP_PLATEAU_STD_DB:
+                continue
+            mean_db = float(10.0 * np.log10(np.mean(10.0 ** (db[ia + s0: ia + e0] / 10.0))))
+            if mean_db < speech_ref - GAP_REL_LEVEL_DB:
+                continue
+            sel = (f0_times >= t0) & (f0_times < t1)
+            if not np.any(sel):
+                continue
+            vfrac = float(np.mean(voiced[sel]))
+            if vfrac < GAP_MIN_VOICED:
+                continue
+            if any(abs(t - 0.5 * (t0 + t1)) <= GAP_NEAR_ASR_FILLER_SEC + dur / 2 for t in asr_filler_times):
+                continue
+            medium = (float(np.std(seg)) <= GAP_PLATEAU_STD_MEDIUM_DB
+                      and vfrac >= GAP_MIN_VOICED_MEDIUM and dur >= 0.25)
+            out.append({
+                "t": r3(t0), "end": r3(t1), "duration": r2(dur),
+                "mean_db": r2(mean_db), "voiced_fraction": r2(vfrac),
+                "confidence": "medium" if medium else "low",
+                "between": [words[i].w, words[i + 1].w],
+            })
+    return out
 
 
 def compute_fillers(words: list[Word], duration_sec: float, language: Optional[str],
-                    warnings: list[str]) -> Fillers:
+                    warnings: list[str], y: Optional[np.ndarray] = None,
+                    f0: Optional[np.ndarray] = None,
+                    f0_times: Optional[np.ndarray] = None) -> Fillers:
+    """Disfluency and discourse-marker counts.
+
+    Called with only the transcript (v1 signature) it counts lexicon hits. With
+    the waveform (and pyin f0) it additionally (a) drops ASR-reported fillers
+    that have no audible activity, and (b) lists acoustic gap candidates."""
     if language != "en":
         warnings.append(
             f"fillers: detected language '{language}' is not English — the filler "
@@ -390,18 +682,57 @@ def compute_fillers(words: list[Word], duration_sec: float, language: Optional[s
 
     minutes = duration_sec / 60.0 if duration_sec > 0 else None
 
-    def build(lexicon):
-        by_token, occ = _match_lexicon(words, lexicon)
+    def klass(by_token, occ, **extra):
         total = sum(by_token.values())
-        return FillerClass(
-            total=total,
-            per_minute=r2(total / minutes) if minutes else None,
-            by_token=by_token,
-            occurrences=occ,
-        )
+        return FillerClass(total=total,
+                           per_minute=r2(total / minutes) if minutes else None,
+                           by_token=by_token, occurrences=occ, **extra)
 
-    return Fillers(disfluency=build(DISFLUENCY_TOKENS),
-                   discourse_marker=build(DISCOURSE_TOKENS))
+    # --- disfluency ---------------------------------------------------------
+    hits = _match_lexicon_idx(words, DISFLUENCY_TOKENS)
+    kept, unsupported = [], []
+    db10 = floor = None
+    if y is not None and y.size:
+        db10 = _frame_db_10ms(y)
+        if db10.size:
+            floor = float(np.percentile(db10, REFINE_FLOOR_PCTL))
+    for entry, idx in sorted(hits, key=lambda h: (words[h[1]].start, h[0])):
+        ev = {"token": entry, "t": r3(words[idx].start)}
+        if floor is not None and not _asr_filler_audible(db10, floor, words[idx]):
+            unsupported.append(ev)
+        else:
+            kept.append(ev)
+    by_token: dict[str, int] = {}
+    for ev in kept:
+        by_token[ev["token"]] = by_token.get(ev["token"], 0) + 1
+    if unsupported:
+        warnings.append(
+            f"fillers: {len(unsupported)} ASR-reported filler(s) have no audible activity at "
+            "their timestamps and were excluded (possible hallucination from prompt priming): "
+            + ", ".join(f"{e['token']}@{e['t']}s" for e in unsupported))
+
+    candidates = None
+    if y is not None:
+        candidates = find_gap_filler_candidates(y, words, f0, f0_times,
+                                                [e["t"] for e in kept])
+    disfluency = klass(by_token, kept, candidates=candidates,
+                       unsupported_by_audio=unsupported if y is not None else None)
+
+    # --- discourse markers ----------------------------------------------------
+    dhits = _match_lexicon_idx(words, DISCOURSE_TOKENS)
+    d_by: dict[str, int] = {}
+    d_occ: list[dict] = []
+    not_counted: dict[str, int] = {}
+    for entry, idx in dhits:
+        if entry in AMBIGUOUS_DISCOURSE and not _is_discourse_use(words, idx, entry):
+            not_counted[entry] = not_counted.get(entry, 0) + 1
+            continue
+        d_by[entry] = d_by.get(entry, 0) + 1
+        d_occ.append({"token": entry, "t": r3(words[idx].start)})
+    d_occ.sort(key=lambda o: (o["t"], o["token"]))
+    discourse = klass(d_by, d_occ, not_counted=not_counted)
+
+    return Fillers(disfluency=disfluency, discourse_marker=discourse)
 
 
 # =============================================================================
@@ -434,7 +765,9 @@ def compute_restarts(words: list[Word], duration_sec: float, warnings: list[str]
         i = 0
         while i + 2 * k <= n:
             a, b = toks[i:i + k], toks[i + k:i + 2 * k]
-            if a == b and all(a) and not any(used[i:i + 2 * k]):
+            # v2: "…say so. So, the next…" is two sentences, not a repeat
+            across_sentence = bool(SENTENCE_START_PUNCT.search(words[i + k - 1].w))
+            if a == b and all(a) and not across_sentence and not any(used[i:i + 2 * k]):
                 occ.append({"type": "repeat",
                             "text": " ".join(words[j].w for j in range(i, i + 2 * k)),
                             "t": r3(words[i].start)})
@@ -468,7 +801,81 @@ def compute_restarts(words: list[Word], duration_sec: float, warnings: list[str]
     minutes = duration_sec / 60.0 if duration_sec > 0 else None
     return Restarts(total=len(occ),
                     per_minute=r2(len(occ) / minutes) if minutes else None,
-                    by_type=by_type, occurrences=occ)
+                    by_type=by_type, occurrences=occ,
+                    candidates=_restart_candidates(words, toks, used))
+
+
+def _restart_candidates(words: list[Word], toks: list[str], used: list[bool]) -> list[dict]:
+    """v2: self-corrections the counted classes cannot safely confirm.
+
+    * ``determiner_repeat`` — "the benchmark, the test": DET · W · DET · W2.
+      v1 skipped articles entirely because they sit on both sides of
+      unpunctuated sentence boundaries. Enumerations ("the GPU, the driver, the
+      precision and the path") have the same shape, so a determiner that recurs
+      3+ times nearby, or sits next to and/or, is treated as a list and dropped,
+      and so is one whose first noun ends a sentence (terminal punctuation).
+    * ``word_swap`` — "uh this that is…": two different pronouns/demonstratives
+      back to back, where the first was abandoned. Only reported with evidence:
+      a disfluency filler right before, or a real pause between them.
+    * ``fragment`` — a token the ASR itself marked as cut off ("th-", "this—").
+
+    All are CANDIDATES with a confidence and a reason; none is counted in
+    ``restarts.total``. The interpreting model confirms them against the quote."""
+    n = len(toks)
+    out: list[dict] = []
+
+    def quote(i: int, j: int) -> str:
+        return " ".join(words[q].w for q in range(i, j + 1))
+
+    for i in range(n - 2):
+        t = toks[i]
+        j = i + 2
+        if t in CAND_DETERMINERS and toks[j] == t and toks[i + 1] \
+                and toks[i + 1] not in CAND_DETERMINERS and toks[i + 1] not in ("and", "or") \
+                and not used[i] and not used[j] \
+                and not SENTENCE_START_PUNCT.search(words[i + 1].w):
+            lo, hi = max(0, i - CAND_LIST_WINDOW), min(n, j + CAND_LIST_WINDOW + 1)
+            window = toks[lo:hi]
+            if window.count(t) >= CAND_LIST_MIN_REPEATS or "and" in toks[j - 1:j + 3] or "or" in toks[j - 1:j + 3]:
+                continue
+            gap = words[j].start - words[i + 1].end
+            filler_before = i > 0 and toks[i - 1] in DISFLUENCY_TOKENS
+            out.append({
+                "type": "determiner_repeat", "text": quote(i, j + 1 if j + 1 < n else j),
+                "t": r3(words[i].start),
+                "confidence": "medium" if (gap >= PAUSE_MIN or filler_before) else "low",
+                "reason": f"'{t} {toks[i + 1]}' restarted as '{t} …'; not part of a list"
+                          + (f" (pause {gap:.2f} s before the restart)" if gap >= PAUSE_MIN else ""),
+            })
+
+    for i in range(n - 1):
+        a, b = toks[i], toks[i + 1]
+        # "that" is only a swap target for "this" ("this … that"); after any other
+        # pronoun it is the ordinary complementizer ("I told you that he left").
+        if a in CAND_SWAP_FIRST and b in CAND_SWAP_SECOND and a != b \
+                and (b != "that" or a == "this") \
+                and (a, b) not in CAND_SWAP_FLUENT_PAIRS and not used[i] and not used[i + 1] \
+                and not SENTENCE_START_PUNCT.search(words[i].w):
+            filler_before = i > 0 and toks[i - 1] in DISFLUENCY_TOKENS
+            gap = words[i + 1].start - words[i].end
+            if not (filler_before or gap >= CAND_SWAP_MIN_GAP):
+                continue
+            out.append({
+                "type": "word_swap", "text": quote(i, min(i + 2, n - 1)), "t": r3(words[i].start),
+                "confidence": "medium" if filler_before else "low",
+                "reason": f"'{a}' abandoned for '{b}'"
+                          + (" right after a filler" if filler_before else f" after a {gap:.2f} s pause"),
+            })
+
+    for i in range(n - 1):
+        raw = words[i].w
+        if re.search(r"[A-Za-z][-–—]$", raw) and not used[i]:
+            out.append({"type": "fragment", "text": quote(i, i + 1), "t": r3(words[i].start),
+                        "confidence": "medium",
+                        "reason": "ASR marked the word as cut off"})
+
+    out.sort(key=lambda o: (o["t"], o["type"]))
+    return out
 
 
 # =============================================================================
@@ -647,11 +1054,18 @@ def compute_energy(y: np.ndarray, words: list[Word], sentences: list[Sentence],
     energy.quietest_window = best_q
     energy.loudest_window = best_l
 
-    # Trailing-off: slope of dB over the final 20 % of each sentence.
+    # Trailing-off: a sentence is flagged if EITHER the slope of dB over its final
+    # 20 % is steeper than TRAILING_SLOPE_DB_PER_SEC (a sharp drop at the very end)
+    # OR its last third is ≥ TRAILING_DROP_DB quieter than its first third (a
+    # sustained fade, which the slope test misses: a 9 dB fade over 1 s is only
+    # ~ -4.7 dB/s).
     considered, trailing = 0, 0
-    for s in sentences:
+    floor100 = float(np.percentile(db, REFINE_FLOOR_PCTL))
+    for si, s in enumerate(sentences):
         a = int(np.floor(s.start / ENERGY_FRAME_SEC))
         b = int(np.ceil(s.end / ENERGY_FRAME_SEC))
+        if si == len(sentences) - 1:
+            b = _extend_final_end(db, speech, b, floor100)
         tail_len = int(np.floor((b - a) * TRAILING_TAIL_FRACTION))
         if tail_len < TRAILING_MIN_TAIL_FRAMES:
             continue
@@ -661,10 +1075,62 @@ def compute_energy(y: np.ndarray, words: list[Word], sentences: list[Sentence],
         x = np.arange(tail.size) * ENERGY_FRAME_SEC
         slope = float(np.polyfit(x, tail, 1)[0])
         considered += 1
-        if slope < TRAILING_SLOPE_DB_PER_SEC:
+        third = _third_levels(db, speech, a, b)
+        if slope < TRAILING_SLOPE_DB_PER_SEC or (third is not None and third[2] >= TRAILING_DROP_DB):
             trailing += 1
     if considered == 0:
         warnings.append("energy: no sentence long enough (≥ 2 s) to measure trailing-off.")
     else:
         energy.trailing_off_sentence_fraction = r2(trailing / considered)
+
+    # Explicit closing-sentence fade: the last sentence, whatever its length
+    # (as long as each third holds ≥ 0.3 s of speech).
+    if sentences:
+        last = sentences[-1]
+        a = int(np.floor(last.start / ENERGY_FRAME_SEC))
+        b = _extend_final_end(db, speech, int(np.ceil(last.end / ENERGY_FRAME_SEC)), floor100)
+        third = _third_levels(db, speech, a, b)
+        if third is None:
+            warnings.append("energy: closing sentence too short or too quiet to compare its "
+                            "first and last thirds — closing_sentence is null.")
+        else:
+            first_db, last_db, drop = third
+            energy.closing_sentence = {
+                "start": r2(last.start), "end": r2(b * ENERGY_FRAME_SEC),
+                "first_third_db": r2(first_db), "last_third_db": r2(last_db),
+                "drop_db": r2(drop), "trailing_off": bool(drop >= TRAILING_DROP_DB),
+            }
     return energy
+
+
+def _extend_final_end(db: np.ndarray, speech: np.ndarray, b: int, floor: float) -> int:
+    """Extend the final sentence's end frame over audio that is still clearly above
+    the noise floor (the ASR's last word end is early), marking those frames as
+    speech so the fade comparison includes them. Capped; never past the file."""
+    cap = int(TRAILING_EXTEND_MAX_SEC / ENERGY_FRAME_SEC)
+    start = b
+    while b < db.size and (b - start) < cap and db[b] > floor + TRAILING_EXTEND_ABOVE_FLOOR_DB:
+        b += 1
+    if b > start:
+        speech[start:b] = db[start:b] > SPEECH_MIN_DB
+    return b
+
+
+def _third_levels(db: np.ndarray, speech: np.ndarray, a: int, b: int):
+    """(first-third dB, last-third dB, drop) of frames [a, b), power-averaged over
+    speech frames only, or None when either third has < TRAILING_MIN_THIRD_FRAMES."""
+    a, b = max(0, a), min(db.size, b)
+    n = b - a
+    if n < 3 * TRAILING_MIN_THIRD_FRAMES:
+        return None
+    t1, t2 = a + n // 3, b - n // 3
+    f = db[a:t1][speech[a:t1]]
+    l = db[t2:b][speech[t2:b]]
+    if f.size < TRAILING_MIN_THIRD_FRAMES or l.size < TRAILING_MIN_THIRD_FRAMES:
+        return None
+
+    def power_db(x: np.ndarray) -> float:
+        return float(10.0 * np.log10(np.mean(10.0 ** (x / 10.0))))
+
+    pf, pl = power_db(f), power_db(l)
+    return pf, pl, pf - pl
